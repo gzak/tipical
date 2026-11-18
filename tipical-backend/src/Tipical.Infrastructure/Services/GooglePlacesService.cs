@@ -8,26 +8,32 @@ namespace Tipical.Infrastructure.Services;
 
 public class GooglePlacesService : IGooglePlacesService
 {
+    // DisplayName is unused; it keeps this session-ending call in the Pro tier so the autocomplete session stays free.
     private static readonly CallSettings GetPlaceSettings =
         FieldMask.For<Place>()
             .Include(p => new { p.Id, p.DisplayName, p.Location })
             .ToCallSettings();
 
+    private static readonly CallSettings LocationOnlySettings =
+        FieldMask.For<Place>()
+            .Include(p => new { p.Id, p.Location })
+            .ToCallSettings();
+
     private static readonly CallSettings NearbySearchSettings =
         FieldMask.For<SearchNearbyResponse>()
             .Include(r => r.Places)
-            .ThenInclude(p => new { p.Id, p.DisplayName, p.Location })
+            .ThenInclude(p => new { p.Id, p.Location })
             .ToCallSettings();
 
     private static readonly CallSettings TextSearchSettings =
         FieldMask.For<SearchTextResponse>()
             .Include(r => r.Places)
-            .ThenInclude(p => new { p.Id, p.DisplayName, p.Location })
+            .ThenInclude(p => new { p.Id, p.Location })
             .ToCallSettings();
 
     private static readonly CallSettings DetailPlaceSettings =
         FieldMask.For<Place>()
-            .Include(p => new { p.Rating, p.UserRatingCount })
+            .Include(p => new { p.DisplayName, p.BusinessStatus, p.Rating, p.UserRatingCount })
             .Include(p => p.Photos)
             .ThenInclude(photo => photo.Name)
             .ToCallSettings();
@@ -90,14 +96,21 @@ public class GooglePlacesService : IGooglePlacesService
             DetailPlaceSettings);
     }
 
-    public async Task<IReadOnlyList<Place>> BulkFetchAsync(IEnumerable<string> placeIds)
+    public async Task<Place> GetPlaceLocationAsync(string placeId)
     {
-        var tasks = placeIds.Select(async id =>
+        return await _client.GetPlaceAsync(
+            new GetPlaceRequest { Name = $"places/{placeId}" },
+            LocationOnlySettings);
+    }
+
+    public async Task<List<Place>> BulkFetchAsync(IEnumerable<string> placeIds)
+    {
+        var places = await Task.WhenAll(placeIds.Select(async id =>
         {
-            try { return await _client.GetPlaceAsync(new GetPlaceRequest { Name = $"places/{id}" }, GetPlaceSettings); }
+            try { return await GetPlaceLocationAsync(id); }
             catch { return null; }
-        });
-        return (await Task.WhenAll(tasks)).Where(p => p != null).Select(p => p!).ToList();
+        }));
+        return [.. places.OfType<Place>()];
     }
 
     public async Task<string?> GetPhotoMediaUriAsync(string photoName, int maxWidthPx = 400)
