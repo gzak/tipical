@@ -1,3 +1,4 @@
+using Grpc.Core;
 using Microsoft.EntityFrameworkCore;
 using NetTopologySuite.Geometries;
 using Tipical.Core.DTOs;
@@ -11,25 +12,25 @@ namespace Tipical.Infrastructure.Services;
 public class TippingService(
     ITippingVoteRepository tippingVoteRepository,
     IBusinessRepository businessRepository,
+    IGooglePlacesService googlePlacesService,
     ApplicationDbContext context) : ITippingService
 {
-    public async Task<TippingVoteResponse> SubmitReportAsync(string googlePlaceId, string userId, TippingPolicy policy, string name, double latitude, double longitude)
+    public async Task<TippingVoteResponse?> SubmitReportAsync(string googlePlaceId, string userId, TippingPolicy policy)
     {
-        var location = new Point(longitude, latitude) { SRID = GeoConstants.Wgs84Srid };
+        var business = await businessRepository.GetByGooglePlaceIdAsync(googlePlaceId);
+        if (business is not null)
+            return MapReport(googlePlaceId, await tippingVoteRepository.UpsertAsync(business.Id, userId, policy));
+
+        // Look up the new business's location before opening the transaction to avoid holding it across a network call.
+        Point location;
+        try { location = (await googlePlacesService.GetPlaceLocationAsync(googlePlaceId)).Location.ToPoint(); }
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.NotFound or StatusCode.InvalidArgument) { return null; }
 
         await using var tx = await context.Database.BeginTransactionAsync();
-        var business = await businessRepository.GetOrCreateAsync(googlePlaceId, name, location);
+        business = await businessRepository.GetOrCreateAsync(googlePlaceId, location);
         var report = await tippingVoteRepository.UpsertAsync(business.Id, userId, policy);
         await tx.CommitAsync();
-
-        return new TippingVoteResponse
-        {
-            Id = report.Id,
-            GooglePlaceId = googlePlaceId,
-            TippingPolicy = report.TippingPolicy,
-            CreatedAt = report.CreatedAt,
-            UpdatedAt = report.UpdatedAt
-        };
+        return MapReport(googlePlaceId, report);
     }
 
     public async Task<TippingVotesAggregateResponse> GetReportsAggregateAsync(string googlePlaceId)
@@ -70,7 +71,11 @@ public class TippingService(
         var report = business.TippingVotes.FirstOrDefault(v => v.UserId == userId);
         if (report == null) return null;
 
-        return new TippingVoteResponse
+        return MapReport(googlePlaceId, report);
+    }
+
+    private static TippingVoteResponse MapReport(string googlePlaceId, TippingVote report) =>
+        new()
         {
             Id = report.Id,
             GooglePlaceId = googlePlaceId,
@@ -78,5 +83,4 @@ public class TippingService(
             CreatedAt = report.CreatedAt,
             UpdatedAt = report.UpdatedAt
         };
-    }
 }
